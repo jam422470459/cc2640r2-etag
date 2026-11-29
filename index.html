@@ -1620,30 +1620,24 @@ canvas.text-placement-mode {
           // 图像数据走 Write Command（writeValueWithoutResponse），固件已给 0xFFFE
           // 加 GATT_PROP_WRITE_NO_RSP。无 ATT 应答，单包空中往返从 2 帧降到 1 帧。
           // 代价是没有链路层确认，可能丢包 —— 接受该风险以换取传图速度。
-          // 每 50 包统一 await 一次：Web Bluetooth 内部按提交顺序发送，这里只做
-          // 提交节流（防止一次性灌太多把浏览器/协议栈队列撑爆），不保证设备已收到。
-          const ACK_BATCH = 50;
-          let pending = [];
-          const flushPending = async () => {
-            if (pending.length === 0) return;
-            const batch = pending.splice(0, pending.length);
-            // 无响应写只能捕获"提交失败"（断连等），无法知道设备是否真的收到
-            const results = await Promise.allSettled(batch);
-            const failed = results.find(r => r.status === 'rejected');
-            if (failed) throw failed.reason;
-          };
+          // 逐包串行：每次写都必须等上一次 GATT 操作完成再发下一包。
+          // 之前每 50 包才 await 一次，会让多个 GATT 写同时挂起，
+          // 浏览器直接抛 "GATT operation already in progress"，改为逐包 await。
           const useNoRsp = !!document.getElementById('bleNoRspWrite')?.checked;
+          let lastWrite = Promise.resolve();
           const queueWrite = (bytes) => {
             const bytesArr = Uint8Array.from(bytes);
-            pending.push(useNoRsp
+            const doWrite = () => useNoRsp
               ? chr.writeValueWithoutResponse(bytesArr)
-              : chr.writeValueWithResponse(bytesArr));
-            // 批未满时返回 null，调用处不 await，连续提交不产生 JS 任务切换
-            return pending.length >= ACK_BATCH ? flushPending() : null;
+              : chr.writeValueWithResponse(bytesArr);
+            // 串到上一条操作尾部：前一条结束后才真正发起 GATT 写
+            const result = lastWrite.then(doWrite);
+            lastWrite = result.catch(() => { });   // 单包失败不阻断后续包
+            return result;
           };
 
           if (data.length > 64) {
-            const mode = useNoRsp ? `无应答写，每 ${ACK_BATCH} 包提交一次` : `应答写，每 ${ACK_BATCH} 包确认一次`;
+            const mode = useNoRsp ? '无应答写，逐包串行提交' : '应答写，逐包确认';
             const stat = compressed
               ? `RLE 压缩 ${data.length} → ${sendData.length} 字节（${Math.round(sendData.length * 100 / data.length)}%），约 ${Math.ceil(sendData.length / RAW_CHUNK)} 包，${mode}`
               : `裸数据 ${data.length} 字节，约 ${Math.ceil(data.length / RAW_CHUNK)} 包，${mode}`;
@@ -1661,13 +1655,13 @@ canvas.text-placement-mode {
             ];
             let pos = 0;
             let firstArr = header.concat(Array.from(sendData.slice(0, RLE_FIRST_CHUNK)));
-            let p = queueWrite(firstArr); if (p) await p;
+            await queueWrite(firstArr);
             pos = RLE_FIRST_CHUNK;
             setBleRatio(Math.min(pos, sendData.length), sendData.length);
             while (pos < sendData.length) {
               let arr = [epdCmd.EPD_CMD_BUF_RLE_CONT]
                 .concat(Array.from(sendData.slice(pos, pos + RAW_CHUNK)));
-              p = queueWrite(arr); if (p) await p;
+              await queueWrite(arr);
               pos += RAW_CHUNK;
               setBleRatio(Math.min(pos, sendData.length), sendData.length);
             }
@@ -1675,12 +1669,10 @@ canvas.text-placement-mode {
             for (var i = 0; i < data.length; i += RAW_CHUNK) {
               let arr = [(i == 0 ? epdCmd.EPD_CMD_BUF : epdCmd.EPD_CMD_BUF_CONT)];
               arr.push(...data.slice(i, i + RAW_CHUNK));
-              let p = queueWrite(arr); if (p) await p;
+              await queueWrite(arr);
               setBleRatio(Math.min(i + RAW_CHUNK, data.length), data.length);
             }
           }
-          // 等待最后不足 50 包的尾批
-          await flushPending();
           break;
         }
 
