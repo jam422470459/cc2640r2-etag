@@ -1354,12 +1354,32 @@ canvas.text-placement-mode {
       updateLastDeviceUI();
     });
 
+    // Web Bluetooth 同一时刻只允许一个 GATT 操作。传图最后一包 writeValueWithoutResponse
+    // 返回后，协议栈可能仍在处理；紧接着发 DP 刷屏命令就会触发
+    // "GATT operation already in progress"。所有写统一串到这条队列尾部。
+    let gattWriteTail = Promise.resolve();
+    function gattWrite(chr, bytes, withoutResponse = false) {
+      // 对 TypedArray 必须按底层字节复制，不能用 Uint8Array.from()：
+      // 后者会把 Uint32Array 的一个元素截断成一个字节，时间戳就会写错。
+      const data = bytes instanceof Uint8Array
+        ? bytes
+        : (ArrayBuffer.isView(bytes)
+          ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : Uint8Array.from(bytes));
+      const task = gattWriteTail.then(() => withoutResponse
+        ? chr.writeValueWithoutResponse(data)
+        : chr.writeValueWithResponse(data));
+      // 单批失败不阻塞后续写；调用方仍会收到 rejected 的 task
+      gattWriteTail = task.catch(() => { });
+      return task;
+    }
+
     async function doSetTime() {
       var epoch = Date.now() / 1000 | 0;
       var buf = new ArrayBuffer(4);
       var arr = new Uint32Array(buf);
       arr[0] = epoch;
-      await epochCharacter.writeValueWithResponse(arr);
+      await gattWrite(epochCharacter,arr);
       info("Write unix epoch: " + epoch);
     }
 
@@ -1419,7 +1439,7 @@ canvas.text-placement-mode {
         var buf = new ArrayBuffer(4);
         var arr = new Uint32Array(buf);
         arr[0] = epoch;
-        await epochCharacter.writeValueWithResponse(arr);
+        await gattWrite(epochCharacter,arr);
         
         const dateStr = dateObj.toLocaleString('zh-CN');
         info(`✅ 手动设置时间成功: ${dateStr} (Unix: ${epoch})`);
@@ -1466,7 +1486,7 @@ canvas.text-placement-mode {
       var buf = new ArrayBuffer(1);
       var arr = new Int8Array(buf);
       arr[0] = parseInt(col);
-      await chr.writeValueWithResponse(arr);
+      await gattWrite(chr,arr);
       info(`write RTC collabration: ${col}`);
     }
 
@@ -1477,7 +1497,7 @@ canvas.text-placement-mode {
       for (var i = 0; i < arr.length; i++) {
         arr[i] = i % 8;
       }
-      await chr.writeValueWithResponse(arr);
+      await gattWrite(chr,arr);
       info(`> write ${arr.length} bytes.`)
       //var out = await chr.readValue();
       //console.log(out);
@@ -1590,11 +1610,11 @@ canvas.text-placement-mode {
         }
 
         case 'clr':
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_CLR]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_CLR]));
           break;
 
         case 'mode':
-          // await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_MODE, data == 'image'?0x01:0x00]));
+          // await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_MODE, data == 'image'?0x01:0x00]));
           // 扩展mode指令：时钟=0x00、图片=0x01、日历=0x02
           let modeVal = 0x00; // 默认时钟模式
           if (data === 'image') {
@@ -1602,7 +1622,7 @@ canvas.text-placement-mode {
           } else if (data === 'calendar') { // 新增日历模式指令值
             modeVal = 0x02;
           }
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_MODE, modeVal]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_MODE, modeVal]));
           break;
         case 'buf': {
           // 固件 MTU 固定 23：单次 Write Request 有效载荷上限 20 字节。
@@ -1620,21 +1640,9 @@ canvas.text-placement-mode {
           // 图像数据走 Write Command（writeValueWithoutResponse），固件已给 0xFFFE
           // 加 GATT_PROP_WRITE_NO_RSP。无 ATT 应答，单包空中往返从 2 帧降到 1 帧。
           // 代价是没有链路层确认，可能丢包 —— 接受该风险以换取传图速度。
-          // 逐包串行：每次写都必须等上一次 GATT 操作完成再发下一包。
-          // 之前每 50 包才 await 一次，会让多个 GATT 写同时挂起，
-          // 浏览器直接抛 "GATT operation already in progress"，改为逐包 await。
+          // 逐包 await，并统一走全局 gattWrite() 队列：不仅图像包之间串行，
+          // 与后面的 BW/RED/DP 等控制命令也串行，避免 GATT 操作重叠。
           const useNoRsp = !!document.getElementById('bleNoRspWrite')?.checked;
-          let lastWrite = Promise.resolve();
-          const queueWrite = (bytes) => {
-            const bytesArr = Uint8Array.from(bytes);
-            const doWrite = () => useNoRsp
-              ? chr.writeValueWithoutResponse(bytesArr)
-              : chr.writeValueWithResponse(bytesArr);
-            // 串到上一条操作尾部：前一条结束后才真正发起 GATT 写
-            const result = lastWrite.then(doWrite);
-            lastWrite = result.catch(() => { });   // 单包失败不阻断后续包
-            return result;
-          };
 
           if (data.length > 64) {
             const mode = useNoRsp ? '无应答写，逐包串行提交' : '应答写，逐包确认';
@@ -1655,13 +1663,13 @@ canvas.text-placement-mode {
             ];
             let pos = 0;
             let firstArr = header.concat(Array.from(sendData.slice(0, RLE_FIRST_CHUNK)));
-            await queueWrite(firstArr);
+            await gattWrite(chr, firstArr, useNoRsp);
             pos = RLE_FIRST_CHUNK;
             setBleRatio(Math.min(pos, sendData.length), sendData.length);
             while (pos < sendData.length) {
               let arr = [epdCmd.EPD_CMD_BUF_RLE_CONT]
                 .concat(Array.from(sendData.slice(pos, pos + RAW_CHUNK)));
-              await queueWrite(arr);
+              await gattWrite(chr, arr, useNoRsp);
               pos += RAW_CHUNK;
               setBleRatio(Math.min(pos, sendData.length), sendData.length);
             }
@@ -1669,7 +1677,7 @@ canvas.text-placement-mode {
             for (var i = 0; i < data.length; i += RAW_CHUNK) {
               let arr = [(i == 0 ? epdCmd.EPD_CMD_BUF : epdCmd.EPD_CMD_BUF_CONT)];
               arr.push(...data.slice(i, i + RAW_CHUNK));
-              await queueWrite(arr);
+              await gattWrite(chr, arr, useNoRsp);
               setBleRatio(Math.min(i + RAW_CHUNK, data.length), data.length);
             }
           }
@@ -1679,29 +1687,29 @@ canvas.text-placement-mode {
         case 'lut':
           let arr = [epdCmd.EPD_CMD_LUT];
           arr.push(...data);
-          await chr.writeValueWithResponse(Uint8Array.from(arr));
+          await gattWrite(chr,Uint8Array.from(arr));
           break;
 
         case 'rst':
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_RST]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_RST]));
           break;
 
         case 'bw':
           // write to bw ram
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_BW]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_BW]));
           // 0x24 由 EPD 任务异步发出，留出调度时间再灌数据，避免首包写错 RAM
           await sleep(30);
           break;
 
         case 'red':
           // write to red ram
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_RED]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_RED]));
           await sleep(30);
           break;
 
         case 'fill':
           // fill ram with black(0) or red(1)
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_FILL, data == 'red' ? 0x01 : 0x00]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_FILL, data == 'red' ? 0x01 : 0x00]));
           break;
 
         case 'dp':
@@ -1718,38 +1726,38 @@ canvas.text-placement-mode {
             default:
               lut = 0;
           }
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_DP, lut]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_DP, lut]));
           break;
 
         case 'snv_read':
           // SNV index, read length
           console.log(`snv read ${data}`);
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_SNV_READ, ...data]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_SNV_READ, ...data]));
           break;
 
         case 'snv_write':
           // SNV index
           console.log(`snv write ${data}`);
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_SNV_WRITE, data]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_SNV_WRITE, data]));
           break;
 
         case 'buf_get':
           // buffer index
           console.log(`buf get ${data}`);
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_BUF_GET, data]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_BUF_GET, data]));
           break;
 
         case 'buf_put':
           // buffer index, data ...
           console.log(`buf put ${data}`);
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_BUF_PUT, ...data]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_BUF_PUT, ...data]));
           break;
 
         case 'save_cfg':
-          await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_SAVE_CFG]));
+          await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_SAVE_CFG]));
           break;
         // case 'read_passid':
-        //   await chr.writeValueWithResponse(Uint8Array.from([epdCmd.EPD_CMD_READPASSID]));
+        //   await gattWrite(chr,Uint8Array.from([epdCmd.EPD_CMD_READPASSID]));
 
         // break;
 
@@ -1802,6 +1810,8 @@ canvas.text-placement-mode {
         await doUploadImageRam8('bw', i * 2, `第 ${i + 1}/8 轮 - 黑白`);
         await doUploadImageRam8('red', i * 2 + 1, `第 ${i + 1}/8 轮 - 红色`);
         setBleStageText(`第 ${i + 1}/8 轮 - 刷新中…`);
+        // 给最后一包无应答写留出协议栈 flush 时间，再发刷屏命令
+        await sleep(100);
         await doCmd('dp', 'gray8');
         await sleep(8000);
         step++;
@@ -1811,7 +1821,13 @@ canvas.text-placement-mode {
       info('> Upload done.')
     }
 
+    let uploadRunning = false;
     async function doUploadImage(type) {
+      if (uploadRunning) {
+        info('已有上传任务正在进行，请等待完成');
+        return;
+      }
+      uploadRunning = true;
       try {
         console.log('开始上传图片...');
 
@@ -1867,6 +1883,8 @@ canvas.text-placement-mode {
 
           console.log('显示图片...');
           setBleStageText('屏幕刷新中…');
+          // 给最后一包无应答写留出协议栈 flush 时间，再发刷屏命令
+          await sleep(100);
           await doCmd('dp', 'full');
           await sleep(15 * 1000);
           finishBleProgress('传输完成，屏幕已刷新');
@@ -1878,6 +1896,8 @@ canvas.text-placement-mode {
         console.error('上传图片失败:', error);
         abortBleProgress('传输失败: ' + error.message);
         info(`上传失败: ${error.message}`);
+      } finally {
+        uploadRunning = false;
       }
     }
 
