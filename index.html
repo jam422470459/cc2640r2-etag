@@ -1357,7 +1357,13 @@ canvas.text-placement-mode {
     // Web Bluetooth 同一时刻只允许一个 GATT 操作。传图最后一包 writeValueWithoutResponse
     // 返回后，协议栈可能仍在处理；紧接着发 DP 刷屏命令就会触发
     // "GATT operation already in progress"。所有写统一串到这条队列尾部。
-    let gattWriteTail = Promise.resolve();
+    let gattOpTail = Promise.resolve();
+    function gattQueue(op) {
+      const task = gattOpTail.then(op);
+      // 单次失败不阻塞后续 GATT 操作；调用方仍会收到 rejected 的 task
+      gattOpTail = task.catch(() => { });
+      return task;
+    }
     function gattWrite(chr, bytes, withoutResponse = false) {
       // 对 TypedArray 必须按底层字节复制，不能用 Uint8Array.from()：
       // 后者会把 Uint32Array 的一个元素截断成一个字节，时间戳就会写错。
@@ -1366,12 +1372,9 @@ canvas.text-placement-mode {
         : (ArrayBuffer.isView(bytes)
           ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
           : Uint8Array.from(bytes));
-      const task = gattWriteTail.then(() => withoutResponse
+      return gattQueue(() => withoutResponse
         ? chr.writeValueWithoutResponse(data)
         : chr.writeValueWithResponse(data));
-      // 单批失败不阻塞后续写；调用方仍会收到 rejected 的 task
-      gattWriteTail = task.catch(() => { });
-      return task;
     }
 
     async function doSetTime() {
@@ -1644,8 +1647,31 @@ canvas.text-placement-mode {
           // 与后面的 BW/RED/DP 等控制命令也串行，避免 GATT 操作重叠。
           const useNoRsp = !!document.getElementById('bleNoRspWrite')?.checked;
 
+          // 固件用软件 SPI 逐字节写 RAM：19B/包约需数百微秒，比 BLE Write Command
+          // 的空口间隔慢。无应答写若不节流，固件 5 个 PDU 缓冲区会溢出，表现就是
+          // DP 有反应但 RAM 里没有图像。每 N 包插一个带应答的空 BUF_CONT 包作为
+          // 屏障：它的 Write Response 返回即表示前面的 Write Command 已被处理完。
+          const NO_RSP_SYNC_PACKETS = 4;
+          let packetsSinceSync = 0;
+          const syncFirmware = async () => {
+            if (!useNoRsp || packetsSinceSync === 0) return;
+            // 发一个带应答的空 BUF_CONT 包：固件收到后写 0 字节数据，无副作用；
+            // 它的 Write Response 能确保前面所有无应答包都已被固件处理完。
+            await gattWrite(chr, [epdCmd.EPD_CMD_BUF_CONT], false);
+            packetsSinceSync = 0;
+          };
+          const sendImagePacket = async (bytes) => {
+            await gattWrite(chr, bytes, useNoRsp);
+            packetsSinceSync++;
+            if (useNoRsp && packetsSinceSync >= NO_RSP_SYNC_PACKETS) {
+              await syncFirmware();
+            }
+          };
+
           if (data.length > 64) {
-            const mode = useNoRsp ? '无应答写，逐包串行提交' : '应答写，逐包确认';
+            const mode = useNoRsp
+              ? `无应答写，每 ${NO_RSP_SYNC_PACKETS} 包同步一次`
+              : '应答写，逐包确认';
             const stat = compressed
               ? `RLE 压缩 ${data.length} → ${sendData.length} 字节（${Math.round(sendData.length * 100 / data.length)}%），约 ${Math.ceil(sendData.length / RAW_CHUNK)} 包，${mode}`
               : `裸数据 ${data.length} 字节，约 ${Math.ceil(data.length / RAW_CHUNK)} 包，${mode}`;
@@ -1663,13 +1689,13 @@ canvas.text-placement-mode {
             ];
             let pos = 0;
             let firstArr = header.concat(Array.from(sendData.slice(0, RLE_FIRST_CHUNK)));
-            await gattWrite(chr, firstArr, useNoRsp);
+            await sendImagePacket(firstArr);
             pos = RLE_FIRST_CHUNK;
             setBleRatio(Math.min(pos, sendData.length), sendData.length);
             while (pos < sendData.length) {
               let arr = [epdCmd.EPD_CMD_BUF_RLE_CONT]
                 .concat(Array.from(sendData.slice(pos, pos + RAW_CHUNK)));
-              await gattWrite(chr, arr, useNoRsp);
+              await sendImagePacket(arr);
               pos += RAW_CHUNK;
               setBleRatio(Math.min(pos, sendData.length), sendData.length);
             }
@@ -1677,10 +1703,12 @@ canvas.text-placement-mode {
             for (var i = 0; i < data.length; i += RAW_CHUNK) {
               let arr = [(i == 0 ? epdCmd.EPD_CMD_BUF : epdCmd.EPD_CMD_BUF_CONT)];
               arr.push(...data.slice(i, i + RAW_CHUNK));
-              await gattWrite(chr, arr, useNoRsp);
+              await sendImagePacket(arr);
               setBleRatio(Math.min(i + RAW_CHUNK, data.length), data.length);
             }
           }
+          // 尾批不足 N 包也要等固件处理完，再让上层发 DP
+          await syncFirmware();
           break;
         }
 
