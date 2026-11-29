@@ -1483,6 +1483,64 @@ canvas.text-placement-mode {
       //console.log(out);
     }
 
+    // ---- BLE 传图进度显示 ----
+    // 一次上传被拆成多个"阶段"（BW 平面 / RED 平面 / 灰度的每一轮），
+    // 每个阶段内部再按已发出的 BLE 包数细分，整体百分比连续不倒退。
+    let bleTx = { active: false, total: 1, stage: 0, label: '', ratio: 0 };
+
+    function beginBleProgress(total, title) {
+      bleTx = { active: true, total: Math.max(1, total), stage: 0, label: title || '准备中', ratio: 0 };
+      const box = document.getElementById('bleProgressBox');
+      const bar = document.getElementById('bleProgressBar');
+      if (box) box.style.display = 'block';
+      if (bar) bar.style.background = 'linear-gradient(90deg,#28a745,#64d9a0)';
+      renderBleProgress();
+    }
+
+    function setBleStage(index, label) {
+      bleTx.stage = index;
+      bleTx.label = label;
+      bleTx.ratio = 0;
+      renderBleProgress();
+    }
+
+    function setBleStageText(label) {
+      bleTx.label = label;
+      renderBleProgress();
+    }
+
+    function setBleRatio(done, total) {
+      bleTx.ratio = total > 0 ? Math.min(1, done / total) : 0;
+      renderBleProgress();
+    }
+
+    function renderBleProgress() {
+      const pct = Math.min(100, Math.max(0,
+        Math.round((bleTx.stage + bleTx.ratio) * 100 / bleTx.total)));
+      const bar = document.getElementById('bleProgressBar');
+      const text = document.getElementById('bleProgressText');
+      const num = document.getElementById('bleProgressPct');
+      if (bar) bar.style.width = pct + '%';
+      if (text) text.textContent = bleTx.label;
+      if (num) num.textContent = pct + '%';
+    }
+
+    function finishBleProgress(msg) {
+      bleTx.stage = bleTx.total;
+      bleTx.ratio = 0;
+      bleTx.label = msg || '传输完成';
+      bleTx.active = false;
+      renderBleProgress();
+    }
+
+    function abortBleProgress(msg) {
+      bleTx.active = false;
+      bleTx.label = msg || '传输中断';
+      renderBleProgress();
+      const bar = document.getElementById('bleProgressBar');
+      if (bar) bar.style.background = '#dc3545';
+    }
+
     // 1bpp 电子纸位图游程编码：[重复次数-1, 字节值]，单次最多 256 连。
     // 固件边收边解压直写屏幕 RAM；压缩无收益时上位机自动回退裸数据直传。
     function rleEncode(data) {
@@ -1559,10 +1617,36 @@ canvas.text-placement-mode {
           const compressed = encoded !== null && encoded.length + 5 < data.length;
           const sendData = compressed ? encoded : data;
 
+          // 图像数据走 Write Command（writeValueWithoutResponse），固件已给 0xFFFE
+          // 加 GATT_PROP_WRITE_NO_RSP。无 ATT 应答，单包空中往返从 2 帧降到 1 帧。
+          // 代价是没有链路层确认，可能丢包 —— 接受该风险以换取传图速度。
+          // 每 50 包统一 await 一次：Web Bluetooth 内部按提交顺序发送，这里只做
+          // 提交节流（防止一次性灌太多把浏览器/协议栈队列撑爆），不保证设备已收到。
+          const ACK_BATCH = 50;
+          let pending = [];
+          const flushPending = async () => {
+            if (pending.length === 0) return;
+            const batch = pending.splice(0, pending.length);
+            // 无响应写只能捕获"提交失败"（断连等），无法知道设备是否真的收到
+            const results = await Promise.allSettled(batch);
+            const failed = results.find(r => r.status === 'rejected');
+            if (failed) throw failed.reason;
+          };
+          const useNoRsp = !!document.getElementById('bleNoRspWrite')?.checked;
+          const queueWrite = (bytes) => {
+            const bytesArr = Uint8Array.from(bytes);
+            pending.push(useNoRsp
+              ? chr.writeValueWithoutResponse(bytesArr)
+              : chr.writeValueWithResponse(bytesArr));
+            // 批未满时返回 null，调用处不 await，连续提交不产生 JS 任务切换
+            return pending.length >= ACK_BATCH ? flushPending() : null;
+          };
+
           if (data.length > 64) {
+            const mode = useNoRsp ? `无应答写，每 ${ACK_BATCH} 包提交一次` : `应答写，每 ${ACK_BATCH} 包确认一次`;
             const stat = compressed
-              ? `RLE 压缩 ${data.length} → ${sendData.length} 字节（${Math.round(sendData.length * 100 / data.length)}%），约 ${Math.ceil(sendData.length / RAW_CHUNK)} 包`
-              : `裸数据 ${data.length} 字节，约 ${Math.ceil(data.length / RAW_CHUNK)} 包`;
+              ? `RLE 压缩 ${data.length} → ${sendData.length} 字节（${Math.round(sendData.length * 100 / data.length)}%），约 ${Math.ceil(sendData.length / RAW_CHUNK)} 包，${mode}`
+              : `裸数据 ${data.length} 字节，约 ${Math.ceil(data.length / RAW_CHUNK)} 包，${mode}`;
             console.log(stat);
             const statEl = document.getElementById('bleTxStat');
             if (statEl) statEl.textContent = stat;
@@ -1577,21 +1661,26 @@ canvas.text-placement-mode {
             ];
             let pos = 0;
             let firstArr = header.concat(Array.from(sendData.slice(0, RLE_FIRST_CHUNK)));
-            await chr.writeValueWithResponse(Uint8Array.from(firstArr));
+            let p = queueWrite(firstArr); if (p) await p;
             pos = RLE_FIRST_CHUNK;
+            setBleRatio(Math.min(pos, sendData.length), sendData.length);
             while (pos < sendData.length) {
               let arr = [epdCmd.EPD_CMD_BUF_RLE_CONT]
                 .concat(Array.from(sendData.slice(pos, pos + RAW_CHUNK)));
-              await chr.writeValueWithResponse(Uint8Array.from(arr));
+              p = queueWrite(arr); if (p) await p;
               pos += RAW_CHUNK;
+              setBleRatio(Math.min(pos, sendData.length), sendData.length);
             }
           } else {
             for (var i = 0; i < data.length; i += RAW_CHUNK) {
               let arr = [(i == 0 ? epdCmd.EPD_CMD_BUF : epdCmd.EPD_CMD_BUF_CONT)];
               arr.push(...data.slice(i, i + RAW_CHUNK));
-              await chr.writeValueWithResponse(Uint8Array.from(arr));
+              let p = queueWrite(arr); if (p) await p;
+              setBleRatio(Math.min(i + RAW_CHUNK, data.length), data.length);
             }
           }
+          // 等待最后不足 50 包的尾批
+          await flushPending();
           break;
         }
 
@@ -1709,20 +1798,24 @@ canvas.text-placement-mode {
 
     var step = 0;
     async function doUploadImageGray8() {
+      beginBleProgress(16, '清屏中…');
       await doCmd('clr');
       await sleep(15 * 1000);
 
       doImageGrey();
       for (var i = 0; i < 8; i++) {
+        setBleStageText(`第 ${i + 1}/8 轮 - 复位中…`);
         await doCmd('rst');
         await sleep(8000);
-        await doUploadImageRam8('bw');
-        await doUploadImageRam8('red');
+        await doUploadImageRam8('bw', i * 2, `第 ${i + 1}/8 轮 - 黑白`);
+        await doUploadImageRam8('red', i * 2 + 1, `第 ${i + 1}/8 轮 - 红色`);
+        setBleStageText(`第 ${i + 1}/8 轮 - 刷新中…`);
         await doCmd('dp', 'gray8');
         await sleep(8000);
         step++;
       }
       step = 0;
+      finishBleProgress('灰度上传完成');
       info('> Upload done.')
     }
 
@@ -1763,44 +1856,40 @@ canvas.text-placement-mode {
         if (type == 'gray8') {
           await doUploadImageGray8();
         } else {
+          beginBleProgress(isUC8159 ? 1 : 2, '复位中…');
           console.log('执行清屏和等待...');
           await doCmd('rst');
           await sleep(2000);
 
-
-
           if (isUC8159) {
-
             console.log('上传黑白红数据...');
-            await doUploadImageRam2('bw');
+            await doUploadImageRam2('bw', 0, '黑白+红数据');
           }
           else {
-
             console.log('上传黑白数据...');
-            await doUploadImageRam2('bw');
+            await doUploadImageRam2('bw', 0, '黑白平面');
 
             console.log('上传红色数据...');
-            await doUploadImageRam2('red');
-
+            await doUploadImageRam2('red', 1, '红色平面');
           }
 
-
-
-
           console.log('显示图片...');
+          setBleStageText('屏幕刷新中…');
           await doCmd('dp', 'full');
           await sleep(15 * 1000);
+          finishBleProgress('传输完成，屏幕已刷新');
         }
 
         console.log('上传完成');
         info('图片上传完成');
       } catch (error) {
         console.error('上传图片失败:', error);
+        abortBleProgress('传输失败: ' + error.message);
         info(`上传失败: ${error.message}`);
       }
     }
 
-    async function doUploadImageRam2(type = 'bw') {
+    async function doUploadImageRam2(type = 'bw', stage = 0, label = '图像数据') {
       const canvas = document.getElementById('canvas');
 
       //  var arr = canvas2bytes(canvas, type); 
@@ -1831,13 +1920,14 @@ canvas.text-placement-mode {
       console.log(`生成数据长度: ${arr.length} 字节`);
 
       // 发送命令和数据
+      setBleStage(stage, label);
       await doCmd(type);
       await doCmd('buf', arr);
 
       return arr;
     }
 
-    async function doUploadImageRam8(type = 'bw') {
+    async function doUploadImageRam8(type = 'bw', stage = 0, label = '图像数据') {
       var ram = type == 'bw' ? ram_bw : ram_red;
 
       // grey byte to bit
@@ -1857,8 +1947,10 @@ canvas.text-placement-mode {
         }
       }
 
+      setBleStage(stage, label);
       info(`> write ram ${type} size ${arr.length}, step ${step}`);
-      console.log(arr);
+      // 灰度模式每轮会打印 76800 个元素的数组，8×2 轮严重拖慢浏览器，已去掉
+      // console.log(arr);
       await doCmd('buf', arr);
       await doCmd(type)
     }
@@ -2629,9 +2721,19 @@ canvas.text-placement-mode {
   </div>
   <br>
   <button onclick="doUploadImage('full')">确认上传</button>
-  <label style="margin-left:12px"><input type="checkbox" id="bleRleCompression" checked> RLE 压缩传输（需新固件）</label>
-  <span id="bleTxStat" style="margin-left:12px;color:#555"></span>
+  <label style="margin-left:12px"><input type="checkbox" id="bleRleCompression"> RLE 压缩传输（需新固件）</label>
+  <label style="margin-left:12px"><input type="checkbox" id="bleNoRspWrite" checked> 无应答高速写（需新固件，可能丢包）</label>
   <br>
+  <div id="bleProgressBox" style="display:none;max-width:430px;margin-top:10px;padding:10px 12px;border:1px solid #d0d7de;border-radius:6px;background:#f8f9fa">
+    <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px">
+      <span id="bleProgressText">准备中…</span>
+      <span id="bleProgressPct" style="font-variant-numeric:tabular-nums;font-weight:600">0%</span>
+    </div>
+    <div style="height:12px;background:#e9ecef;border-radius:6px;overflow:hidden">
+      <div id="bleProgressBar" style="height:100%;width:0%;background:linear-gradient(90deg,#28a745,#64d9a0);transition:width .12s linear"></div>
+    </div>
+    <div id="bleTxStat" style="font-size:12px;color:#666;margin-top:5px"></div>
+  </div>
 </div>
   <div id="calendarStylePanel" class="calendar-style-panel" hidden>
     <div class="calendar-style-workspace">
