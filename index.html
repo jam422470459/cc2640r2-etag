@@ -2,7 +2,7 @@
 
 <head>
   <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
     body > div {
       padding: 12px;
@@ -10,9 +10,6 @@
     }
     #canvas-box {
       padding: 12px;
-    }
-    #tool-box {
-      padding: 8px 0;
     }
 /* ===== CC2640R2-ETAG 移植样式（52811 main.css 相关段） ===== */
 :root {
@@ -744,10 +741,22 @@ canvas.text-placement-mode {
     }
 }
 
-/* ===== 手机适配 ===== */
+/* ===== 手机适配（≤767px）===== */
 @media (max-width: 767px) {
+    html {
+        -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+        margin: 0;
+        padding: 0 0 env(safe-area-inset-bottom);
+        overflow-x: hidden;
+        background: #fff;
+    }
+
     body > div {
-        padding: 10px;
+        padding: 8px 12px;
+        margin: 0;
     }
 
     /* 触控热区不小于 44px */
@@ -755,9 +764,10 @@ canvas.text-placement-mode {
     input::file-selector-button {
         min-height: 44px;
         font-size: 15px;
+        touch-action: manipulation;
     }
 
-    /* 输入控件不小于 16px，避免 iOS 聚焦自动缩放 */
+    /* 输入控件不小于 16px，避免 iOS 聚焦时自动放大 */
     input[type=text],
     input[type=number],
     textarea,
@@ -765,103 +775,190 @@ canvas.text-placement-mode {
         min-height: 44px;
         font-size: 16px;
     }
+
     input[type=file] {
+        max-width: 100%;
         font-size: 16px;
     }
 
-    /* 滑块自适应可用宽度 */
     input[type=range] {
         width: 100%;
-        min-width: 140px;
-        flex: 1 1 auto;
-    }
-    .dither-adjust-row input[type=range] {
-        width: 100%;
-        min-width: 130px;
-    }
-
-    /* 抖动调整区：允许换行、两两并排 */
-    .dither-adjust-row .flex-group {
-        flex: 1 1 46%;
         min-width: 0;
-        flex-wrap: wrap;
-        row-gap: 6px;
+        height: 34px;
     }
 
-    /* 工具栏按钮换行 */
-    #tool-box {
-        display: flex;
-        flex-wrap: wrap;
+    /* ---------- 顶部连接栏 ---------- */
+    body > div:first-of-type {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
         align-items: center;
         gap: 8px;
     }
 
-    /* 模式 / 图片操作按钮群换行（排除画布容器） */
-    #etagFn > div:not(#canvas-box) {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
+    body > div:first-of-type > button {
+        width: 100%;
+        min-width: 0;
+        margin: 0 !important;
     }
 
-    /* 容器内边距收紧 */
+    #lastDeviceLabel {
+        grid-column: 1 / -1;
+        margin-left: 0 !important;
+        font-size: 13px !important;
+    }
+
+    /* ---------- 指令按钮：两列网格 ---------- */
+    #etagFn {
+        padding: 0 12px;
+    }
+
+    #etagFn > .fn-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        margin-bottom: 10px;
+    }
+
+    #etagFn > .fn-row > button {
+        width: 100%;
+        min-width: 0;
+        margin: 0 !important;
+        padding: 8px 4px;
+        font-size: 14px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    /* 蓝牙传图区：图片模式 / 日历风格 */
+    .transfer-mode-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        margin: 0 0 10px;
+    }
+
+    .transfer-mode-row > button {
+        width: 100%;
+        min-width: 0;
+        margin: 0 !important;
+        padding: 8px 4px;
+        font-size: 14px;
+    }
+
+    /* 日历风格面板保持默认隐藏，不被上面的 flex 规则覆盖 */
+    #calendarStylePanel[hidden] {
+        display: none !important;
+    }
+
+    /* ---------- 画布区 ---------- */
+    #canvas-box {
+        padding: 0;
+    }
+
     .canvas-container {
         padding: 10px;
     }
-    #canvas-box {
-        padding: 8px 0;
+
+    /* 画布随屏宽铺满，绘制区域更大 */
+    .canvas-container canvas {
+        width: 100%;
+        height: auto;
     }
-    .flex-container,
-    .flex-group {
+
+    /* 绘制时禁止页面随手势滚动 */
+    .canvas-container.brush-mode canvas,
+    .canvas-container.eraser-mode canvas,
+    .canvas-container.text-mode canvas,
+    .canvas-container.todo-mode canvas,
+    .canvas-container.schedule-mode canvas,
+    .canvas-container.matter-mode canvas {
+        touch-action: none;
+    }
+
+    /* ---------- 图片文件选择 ---------- */
+    .file-picker-row label,
+    .file-picker-row input[type=file] {
+        flex: 1 1 100%;
+        min-width: 0;
+    }
+
+    .file-picker-row label {
+        white-space: normal;
+    }
+
+    #canvas-box > select {
+        width: auto;
+        max-width: 60%;
+    }
+
+    #canvas-box > button {
+        width: 100%;
+    }
+
+    /* 传输选项复选框：整行显示、文本可换行 */
+    #canvas-box > label {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        margin-left: 0 !important;
+        padding: 4px 0;
+        white-space: normal;
+        line-height: 1.5;
+    }
+
+    #canvas-box > label input[type=checkbox] {
+        flex: 0 0 auto;
+        width: 20px;
+        height: 20px;
+        margin-top: 2px;
+    }
+
+    /* ---------- 图片操作图标行 ---------- */
+    .image-send-actions {
+        flex-wrap: wrap;
         gap: 8px;
     }
 
-    /* 画布操作按钮保持 44px 热区 */
     .image-send-actions .tool-button {
         width: 44px;
         height: 44px;
         min-height: 44px;
     }
 
-    /* 日志区 */
-    #log {
-        font-size: 12px;
-        min-height: 80px;
+    /* ---------- 抖动调节：标题+数值一行，滑块整行 ---------- */
+    .dither-adjust-row .flex-group {
+        flex: 1 1 100%;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            "label value"
+            "slider slider";
+        align-items: center;
+        gap: 4px 10px;
     }
 
-    /* 标签允许换行，避免长标签溢出 */
-    .canvas-container .dither-adjust-row label,
-    .file-picker-row label {
+    .dither-adjust-row .flex-group > label:first-child {
+        grid-area: label;
         white-space: normal;
     }
 
-    /* 日历复选框热区 */
-    .calendar-style-check {
-        min-height: 44px;
+    .dither-adjust-row .flex-group > input[type=range],
+    .dither-adjust-row input[type=range] {
+        width: 100%;
+        min-width: 0;
+        grid-area: slider;
     }
 
-    /* ===== 整体布局：补齐窄屏换行，防止横向溢出 ===== */
+    .dither-adjust-row .flex-group > label:last-child {
+        grid-area: value;
+    }
 
-    /* 顶部连接区（body 下第一个 div）改为换行排列 */
-    body > div:first-of-type {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
+    /* ---------- 画布工具 ---------- */
+    .flex-container,
+    .flex-group {
         gap: 8px;
     }
-    body > div:first-of-type #lastDeviceLabel {
-        margin-left: 0 !important;
-        flex: 1 1 100%;
-    }
 
-    /* 屏幕尺寸 / 重新加载 等裸控件允许收缩换行 */
-    #canvas-box > select,
-    #canvas-box > button {
-        max-width: 100%;
-        vertical-align: middle;
-    }
-
-    /* 画布工具面板窄屏占满一行并换行 */
     .canvas-tools,
     .tool-buttons,
     .brush-tools,
@@ -877,19 +974,18 @@ canvas.text-placement-mode {
         min-width: 0;
     }
 
-    /* 画笔/文字的 number + range 组合占满整行 */
     .brush-size-controls,
     .text-size-controls {
         flex: 1 1 100%;
         width: 100%;
     }
+
     .brush-size-controls input[type=range],
     .text-size-controls input[type=range] {
         flex: 1 1 auto;
-        min-width: 100px;
+        min-width: 90px;
     }
 
-    /* 内联定宽的文本框在窄屏放开 */
     #text-input,
     #todo-input,
     #schedule-input {
@@ -897,36 +993,118 @@ canvas.text-placement-mode {
         max-width: 100%;
     }
 
-    /* 事项编辑器表格横向可滚动，避免撑破页面 */
+    /* ---------- 事项编辑器：单列 ---------- */
     .matter-editor {
-        overflow-x: auto;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        margin-top: 10px;
+    }
+
+    .matter-section {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .matter-actions > button {
+        flex: 1 1 45%;
+        min-width: 0;
+    }
+
+    /* ---------- 日历风格面板（展开后） ---------- */
+    .calendar-style-panel {
+        padding: 12px 0 0;
+    }
+
+    .calendar-style-workspace {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+    }
+
+    .calendar-style-preview-frame {
+        min-height: 0;
+        padding: 8px;
+    }
+
+    .calendar-style-grid,
+    .calendar-advanced-grid,
+    .calendar-size-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .calendar-style-actions {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .calendar-style-actions > button {
+        width: 100%;
+    }
+
+    .calendar-size-control {
+        grid-template-columns: 70px minmax(0, 1fr) 42px;
+    }
+
+    .calendar-style-check {
+        min-height: 44px;
+    }
+
+    /* ---------- 日志 ---------- */
+    #log {
+        width: auto;
+        min-height: 88px;
+        max-height: 220px;
+        margin: 8px 12px;
+        font-size: 12px;
+    }
+}
+
+/* ===== 极窄屏（≤380px）：六个图标挤一行 ===== */
+@media (max-width: 380px) {
+    .image-send-actions,
+    .tool-buttons,
+    .canvas-tools {
+        gap: 6px;
+    }
+
+    .tool-button {
+        width: 42px;
+        height: 42px;
+        min-height: 42px;
     }
 }
 
 /* ===== 极窄屏（≤480px）===== */
 @media (max-width: 480px) {
     body > div {
-        padding: 8px;
+        padding: 6px 10px;
     }
+
+    #etagFn {
+        padding: 0 10px;
+    }
+
     .canvas-container {
         padding: 8px;
     }
-    .dither-adjust-row .flex-group {
-        flex: 1 1 100%;
+
+    #etagFn > .fn-row > button,
+    .transfer-mode-row > button {
+        font-size: 13px;
+        padding: 8px 2px;
     }
-    .matter-section {
-        min-width: 200px;
-    }
+
     .calendar-size-control {
-        grid-template-columns: minmax(56px, auto) minmax(0, 1fr) 36px;
+        grid-template-columns: 58px minmax(0, 1fr) 36px;
     }
+
     #calendarStylePreview {
         width: 100%;
         height: auto;
     }
 }
-
-  </style>
+</style>
 </head>
 
 <body>
@@ -2476,7 +2654,7 @@ canvas.text-placement-mode {
     <span id="lastDeviceLabel" style="margin-left:12px;color:#999;font-size:0.95rem;"></span>
   </div>
   <div id="etagFn" >
-    <div>
+    <div class="fn-row">
       <button type="button" onclick="doCmd('mode', 'clock')">时钟模式</button>
       <button type="button" onclick="doCmd('mode', 'calendar')">日历模式</button>
       <button id="btnReadEtag" type="button" onclick="doReadEtag()">ReadEtag</button>
@@ -2488,7 +2666,6 @@ canvas.text-placement-mode {
       <!-- 注册按钮 -->
       <button type="button" onclick="doRegister()" style="background-color:#4CAF50;color:white;font-weight:bold;">注册</button>
     
-    <button id="calendarstylebutton" type="button" class="secondary" onclick="toggleCalendarStylePanel()" aria-expanded="false" aria-controls="calendarStylePanel">日历风格</button>
 </div>
 
     <!-- 隐藏的passid输入框，仅用于显示当前passid -->
@@ -2498,9 +2675,6 @@ canvas.text-placement-mode {
       <button type="button" onclick="writePassidToSnv()">确定</button>
     </div>
 
-    <div>
-      <button type="button" onclick="doCmd('mode', 'image')">图片模式</button>
-    </div>
 <div id="canvas-box">
   <!-- 新画布拖放区 (52811) -->
   <div id="imageDropZone" class="flex-container file-picker-row" title="可选择图片，也可将图片拖放到这里">
@@ -2551,25 +2725,11 @@ canvas.text-placement-mode {
       <button id="rotate-right" type="button" title="向右旋转" aria-label="向右旋转" class="tool-button">↻</button>
       <button id="reset-transform" type="button" title="重置图片位置、缩放和旋转" aria-label="重置图片变换" class="tool-button">⟲</button>
       <button id="clear-canvas" type="button" title="清除当前图片和画布" aria-label="清除画布" class="tool-button">⌫</button>
+      <button id="flip-horizontal" type="button" title="水平翻转" aria-label="水平翻转" class="tool-button" onclick="flipCanvas('h')">⇋</button>
+      <button id="flip-vertical" type="button" title="垂直翻转" aria-label="垂直翻转" class="tool-button" onclick="flipCanvas('v')">⇵</button>
     </div>
   </div>
-<div id="tool-box">
-        <select id="font" title="字体" style="display: none;">
-          <option value="微软雅黑">微软雅黑</option>
-          <option value="黑体">黑体</option>
-          <option value="仿宋">仿宋</option>
-          <option value="宋体">宋体</option>
-          <option value="楷体_GB2312">楷体_GB2312</option>
-          <option value="华文行楷">华文行楷</option>
-        </select>
-        <button id="update-text" style="display: none">保存文本框</button>
-        <button onclick="clear_canvas()">清屏</button>
-        <button onclick="horizon_clip_canvas()">水平翻转</button>
-        <button onclick="vertial_clip_canvas()">垂直翻转</button>
-        <!-- 添加旋转按钮 -->
-        <button onclick="rotateCanvas(90)">顺时针旋转90°</button>
-        <button onclick="rotateCanvas(-90)">逆时针旋转90°</button>
-      </div>
+
 <input id="edit-font"
         style="max-width: 250; position: absolute; border: black solid 1px;background-color: rgba(0,0,0,0);display: none;overflow: auto" />  <div class="canvas-container">
     <div class="canvas-title"></div>
@@ -2760,6 +2920,11 @@ canvas.text-placement-mode {
     </div>
   </div>
   <br>
+  <div class="flex-container transfer-mode-row">
+    <button type="button" onclick="doCmd('mode', 'image')">图片模式</button>
+    <button id="calendarstylebutton" type="button" class="secondary" onclick="toggleCalendarStylePanel()" aria-expanded="false" aria-controls="calendarStylePanel">日历风格</button>
+  </div>
+
   <button onclick="doUploadImage('full')">确认上传</button>
   <label style="margin-left:12px"><input type="checkbox" id="bleRleCompression"> RLE 压缩传输（需新固件）</label>
   <label style="margin-left:12px"><input type="checkbox" id="bleNoRspWrite" checked> 无应答高速写（需新固件，可能丢包）</label>
@@ -5674,10 +5839,9 @@ class CropManager {
   }
 
   setControlsEnabled(enabled) {
-    ['rotate-left', 'rotate-right', 'reset-transform'].forEach((id) => {
-      const button = document.getElementById(id);
-      if (button) button.disabled = !enabled;
-    });
+    // 旋转按钮常驻可用：有图片时旋转图片，无图片时旋转画布
+    const resetButton = document.getElementById('reset-transform');
+    if (resetButton) resetButton.disabled = !enabled;
   }
 
   refreshInteractionState() {
@@ -5950,8 +6114,8 @@ class CropManager {
     const rotateLeft = document.getElementById('rotate-left');
     const rotateRight = document.getElementById('rotate-right');
     const resetTransform = document.getElementById('reset-transform');
-    if (rotateLeft) rotateLeft.addEventListener('click', () => this.rotateImage(-90));
-    if (rotateRight) rotateRight.addEventListener('click', () => this.rotateImage(90));
+    if (rotateLeft) rotateLeft.addEventListener('click', () => rotateView(-90));
+    if (rotateRight) rotateRight.addEventListener('click', () => rotateView(90));
     if (resetTransform) resetTransform.addEventListener('click', () => this.resetTransform(true));
     this.setControlsEnabled(false);
   }
@@ -6097,6 +6261,23 @@ function clearCanvas() {
   return false;
 }
 
+// 旋转图标统一入口：有图片时旋转图片变换，无图片时旋转画布位图
+function rotateView(degrees) {
+  if (typeof cropManager !== 'undefined' && cropManager && typeof cropManager.hasImage === 'function' && cropManager.hasImage()) {
+    cropManager.rotateImage(degrees);
+    return;
+  }
+  if (typeof rotateCanvas === 'function') rotateCanvas(degrees);
+}
+
+// 水平 / 垂直翻转（原文字按钮功能，改为图标调用）
+function flipCanvas(kind) {
+  if (kind === 'h') {
+    horizon_clip_canvas();
+  } else {
+    vertial_clip_canvas();
+  }
+}
 function getDitherSettings() {
   return {
     contrast: parseFloat(document.getElementById('ditherContrast').value),
