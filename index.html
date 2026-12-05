@@ -1825,11 +1825,19 @@ canvas.text-placement-mode {
           // 与后面的 BW/RED/DP 等控制命令也串行，避免 GATT 操作重叠。
           const useNoRsp = !!document.getElementById('bleNoRspWrite')?.checked;
 
-          // 固件用软件 SPI 逐字节写 RAM：19B/包约需数百微秒，比 BLE Write Command
-          // 的空口间隔慢。无应答写若不节流，固件 5 个 PDU 缓冲区会溢出，表现就是
-          // DP 有反应但 RAM 里没有图像。每 N 包插一个带应答的空 BUF_CONT 包作为
-          // 屏障：它的 Write Response 返回即表示前面的 Write Command 已被处理完。
+          // 固件已做行缓冲化（EPD_LINEBUF_ENABLE）：EPDService_WriteAttrCB() 回调里
+          // 只把数据 memcpy 进 128B 行缓冲，攒满一行才软件 SPI 批量写 RAM，回调
+          // 占用从每包几百微秒降到大多数包仅微秒级，PDU 队列不再被打爆。
+          // 因此屏障间隔从临时的每 1 包同步调回每 4 包，恢复 WORN 的速度优势。
+          // 关键：带应答的空 BUF_CONT 包，其 Write Response 返回即表示它之前的
+          // Write Command 已被固件处理完（BLE ATT 严格有序），作为兜底流控保留。
+          // 屏障之后再主动停顿一小段时间：无应答写浏览器端不等确认、包会瞬间
+          // 涌入系统 BLE 队列，固件侧软件 SPI 批量写 RAM 也需要处理窗口；
+          // 每 4 包停顿一次让队列排空，避免累积突发导致 GATT Error。
+          // 若报 "GATT Error unknown"：增大 NO_RSP_PAUSE_MS 或减小 NO_RSP_SYNC_PACKETS；
+          // 若全程稳定且想提速：可增大 NO_RSP_SYNC_PACKETS 或减小 NO_RSP_PAUSE_MS。
           const NO_RSP_SYNC_PACKETS = 4;
+          const NO_RSP_PAUSE_MS = 10;
           let packetsSinceSync = 0;
           const syncFirmware = async () => {
             if (!useNoRsp || packetsSinceSync === 0) return;
@@ -1843,6 +1851,8 @@ canvas.text-placement-mode {
             packetsSinceSync++;
             if (useNoRsp && packetsSinceSync >= NO_RSP_SYNC_PACKETS) {
               await syncFirmware();
+              // 每 4 包后停顿一小段时间，等待固件处理完行缓冲、系统队列排空
+              await sleep(NO_RSP_PAUSE_MS);
             }
           };
 
