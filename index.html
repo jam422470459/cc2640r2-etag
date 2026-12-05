@@ -1827,16 +1827,15 @@ canvas.text-placement-mode {
 
           // 固件已做行缓冲化（EPD_LINEBUF_ENABLE）：EPDService_WriteAttrCB() 回调里
           // 只把数据 memcpy 进 128B 行缓冲，攒满一行才软件 SPI 批量写 RAM，回调
-          // 占用从每包几百微秒降到大多数包仅微秒级，PDU 队列不再被打爆。
-          // 因此屏障间隔从临时的每 1 包同步调回每 4 包，恢复 WORN 的速度优势。
-          // 关键：带应答的空 BUF_CONT 包，其 Write Response 返回即表示它之前的
-          // Write Command 已被固件处理完（BLE ATT 严格有序），作为兜底流控保留。
-          // 屏障之后再主动停顿一小段时间：无应答写浏览器端不等确认、包会瞬间
-          // 涌入系统 BLE 队列，固件侧软件 SPI 批量写 RAM 也需要处理窗口；
-          // 每 4 包停顿一次让队列排空，避免累积突发导致 GATT Error。
+          // 占用从每包几百微秒降到大多数包仅微秒级。
+          // 无应答写在实机多次报 GATT Error（17%/50%/30% 概率性），默认不勾选、
+          // 走稳定的带应答写；仍保留无应答写供提速试验。
+          // 每 2 包插入一个带应答的空 BUF_CONT 屏障包：它的 Write Response 返回
+          // 即表示之前的 Write Command 已被固件处理完（BLE ATT 严格有序），
+          // 随后停顿一小段时间让固件行缓冲 flush 与系统 BLE 队列排空。
           // 若报 "GATT Error unknown"：增大 NO_RSP_PAUSE_MS 或减小 NO_RSP_SYNC_PACKETS；
           // 若全程稳定且想提速：可增大 NO_RSP_SYNC_PACKETS 或减小 NO_RSP_PAUSE_MS。
-          const NO_RSP_SYNC_PACKETS = 4;
+          const NO_RSP_SYNC_PACKETS = 2;
           const NO_RSP_PAUSE_MS = 10;
           let packetsSinceSync = 0;
           const syncFirmware = async () => {
@@ -2937,7 +2936,7 @@ canvas.text-placement-mode {
 
   <button onclick="doUploadImage('full')">确认上传</button>
   <label style="margin-left:12px"><input type="checkbox" id="bleRleCompression"> RLE 压缩传输（需新固件）</label>
-  <label style="margin-left:12px"><input type="checkbox" id="bleNoRspWrite" checked> 无应答高速写（需新固件，可能丢包）</label>
+  <label style="margin-left:12px"><input type="checkbox" id="bleNoRspWrite"> 无应答高速写（需新固件，可能丢包）</label>
   <br>
   <div id="bleProgressBox" style="display:none;max-width:430px;margin-top:10px;padding:10px 12px;border:1px solid #d0d7de;border-radius:6px;background:#f8f9fa">
     <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px">
